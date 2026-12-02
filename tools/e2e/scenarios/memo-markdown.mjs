@@ -166,13 +166,15 @@ export async function run({ cdp, vaultDir }) {
   try {
     width = Number(await waitFor(() => body().match(/!\[\[Pasted image [^\]|]+\.png\|(\d+)\]\]/)?.[1], "width in the note"));
   } catch (err) {
-    return fail(`dragging the grip did not write |W: ${err.message}\n${body()}`);
+    const notices = await cdp.evaluate(`[...document.querySelectorAll(".notice")].map((n) => n.textContent)`);
+    return fail(`dragging the grip did not write |W: ${err.message}\nnotices: ${JSON.stringify(notices)}\n${body()}`);
   }
   if (!(width > imgRect.width + 40)) return fail(`the width ${width} did not grow from ${imgRect.width}`);
   try {
     await cdp.waitForExpression(`Math.round(document.querySelector(".vg-memo-text img").getBoundingClientRect().width) === ${width} || Math.abs(document.querySelector(".vg-memo-text img").getBoundingClientRect().width - ${width}) < 2`, { timeoutMs: 8000, label: "re-rendered at the new width" });
   } catch (err) {
-    return fail(`the image is not shown at ${width}px: ${err.message}`);
+    const seen = await cdp.evaluate(`(() => { const i = document.querySelector(".vg-memo-text img"); const b = document.querySelector(".vg-memo"); return JSON.stringify({ img: i && i.getBoundingClientRect().width, style: i && i.getAttribute("style"), width: i && i.getAttribute("width"), box: b.getBoundingClientRect().width }); })()`);
+    return fail(`the image is not shown at ${width}px: ${err.message} ${seen}`);
   }
   const boxAfter = await rectOf(cdp, ".vg-memo");
   if (!(boxAfter.width > boxBefore.width)) return fail(`the bubble did not grow (${boxBefore.width} -> ${boxAfter.width})`);
