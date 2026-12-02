@@ -1,6 +1,7 @@
-import { setIcon } from "obsidian";
+import { Component, Notice, setIcon } from "obsidian";
 import type { MemoAnchor } from "../app/memo-anchor";
-import { MEMO_DEFAULT_OFFSET, MEMO_DEFAULT_WIDTH, MEMO_MAX_WIDTH, MEMO_MIN_WIDTH, type MemoMeta } from "../core/memo";
+import { MEMO_DEFAULT_OFFSET, MEMO_DEFAULT_WIDTH, MEMO_MAX_WIDTH, MEMO_MIN_WIDTH, memoRoot, type MemoMeta } from "../core/memo";
+import { asEmbedLink, findImageEmbeds, hasEmbed, needsMarkdown, setImageWidth, toggleTaskMarker } from "../core/memo-markdown";
 import type { MemoLayout, TaskWorkbenchSettings } from "../core/types";
 
 /**
@@ -56,6 +57,12 @@ export interface MemoLayerContext {
   /** Records a bubble move or resize for undo/redo (the settings are already updated). */
   recordLayout(label: string, id: string, before: MemoLayout | null, after: MemoLayout): void;
   openMenu(evt: MouseEvent, entry: MemoEntry): void;
+  /** Renders Markdown into `el` (Obsidian's renderer). Omitted: memos are shown as plain text. */
+  renderMarkdown?(text: string, el: HTMLElement, sourcePath: string, component: Component): Promise<void>;
+  /** Opens an internal link (`[[note]]`) clicked in a rendered memo; `evt` says whether it asks for a new tab. */
+  openLink?(href: string, sourcePath: string, evt: MouseEvent): void;
+  /** Stores a pasted or dropped image in the vault; resolves to the Markdown embed to insert (`![[name.png]]`). */
+  saveImage?(file: File, sourcePath: string, pasted: boolean): Promise<string>;
 }
 
 const ICON_MEMO = "message-square-text";
@@ -95,6 +102,13 @@ interface MemoNode {
   dot?: HTMLElement;
   tail?: HTMLElement;
   textEl?: HTMLElement;
+  /** The text `textEl` currently shows (rendered or plain); a node never draws the same text twice. */
+  shown?: string;
+  /** Owns what the Markdown renderer attached to `textEl` (embeds, listeners); unloaded whenever that content goes. */
+  component?: Component;
+  /** The image the resize grip is on now. */
+  gripImage?: HTMLElement;
+  grip?: HTMLElement;
   editing?: boolean;
   draftCommit?: (text: string) => Promise<MemoMeta | null>;
 }
@@ -105,6 +119,11 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, te
   node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
+}
+
+/** The image files among `files` (a clipboard's or a drop's). */
+function imageFiles(files: FileList | undefined | null): File[] {
+  return Array.from(files ?? []).filter((file) => file.type.startsWith("image/"));
 }
 
 const overlaps = (a: Rect, b: Rect): boolean => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
@@ -156,6 +175,7 @@ export class MemoLayer {
     this.disposed = true;
     this.layer?.remove();
     this.layer = undefined;
+    for (const node of this.nodes.values()) this.unloadComponent(node);
     this.nodes.clear();
     this.observed.clear();
     this.observer?.disconnect();
@@ -176,6 +196,7 @@ export class MemoLayer {
 
   private dropNode(node: MemoNode): void {
     this.unobserve(node);
+    this.unloadComponent(node);
     node.group.remove();
     this.nodes.delete(node.id);
   }
@@ -353,8 +374,10 @@ export class MemoLayer {
     if (node.signature !== signature && !node.editing) {
       node.signature = signature;
       this.unobserve(node);
+      this.unloadComponent(node);
       node.group.replaceChildren();
-      node.box = node.pin = node.dot = node.tail = node.textEl = undefined;
+      node.box = node.pin = node.dot = node.tail = node.textEl = node.grip = node.gripImage = undefined;
+      node.shown = undefined;
       node.h = undefined;
       if (node.open) { this.buildBubble(node); this.observe(node); } else this.buildPin(node);
     } else if (node.entry.meta && node.textEl && !node.editing) this.fillText(node);
@@ -432,36 +455,188 @@ export class MemoLayer {
       dot.addEventListener("pointerdown", (evt: PointerEvent) => this.startDotDrag(evt, node));
       box.addEventListener("contextmenu", (evt: MouseEvent) => this.menuOf(evt, node));
     }
-    const text = el("div", "vg-memo-text");
-    node.textEl = text;
-    if (!entry.proposal) text.addEventListener("dblclick", () => this.startEdit(node));
+    const text = this.makeTextEl(node);
     box.append(head, text);
     if (!entry.proposal) {
       const grip = el("div", "vg-memo-resize");
       grip.title = "幅を変える";
       grip.addEventListener("pointerdown", (evt: PointerEvent) => this.startResize(evt, node));
       box.appendChild(grip);
+      const imageGrip = el("div", "vg-memo-img-grip");
+      imageGrip.title = "画像のサイズを変える";
+      imageGrip.addEventListener("pointerdown", (evt: PointerEvent) => this.startImageResize(evt, node));
+      box.appendChild(imageGrip);
+      node.grip = imageGrip;
+      box.addEventListener("mouseover", (evt: MouseEvent) => this.onBoxHover(evt, node));
+      box.addEventListener("mouseleave", () => { if (!node.box?.classList.contains("is-img-resizing")) this.hideGrip(node); });
     }
     node.box = box; node.dot = dot; node.tail = tail;
     node.group.append(dot, tail, box);
     this.fillText(node);
   }
 
+  /** The text element, with the gestures a rendered memo needs (links, tasks, images) and double-click to edit. */
+  private makeTextEl(node: MemoNode): HTMLElement {
+    const text = el("div", "vg-memo-text");
+    node.textEl = text;
+    node.shown = undefined;
+    const editable = !node.entry.proposal;
+    text.addEventListener("dblclick", (evt: MouseEvent) => {
+      if (editable && !(evt.target as HTMLElement | null)?.closest?.("a, input")) this.startEdit(node);
+    });
+    text.addEventListener("click", (evt: MouseEvent) => this.onTextClick(evt, node));
+    text.addEventListener("scroll", () => this.hideGrip(node));
+    // Images load after the text is drawn; without a resize observer the tail and spacing follow here.
+    text.addEventListener("load", () => this.onMediaLoaded(node), true);
+    return text;
+  }
+
+  private sourcePathOf(node: MemoNode): string { return node.entry.meta?.path ?? ""; }
+
+  private unloadComponent(node: MemoNode): void {
+    const component = node.component;
+    node.component = undefined;
+    component?.unload();
+  }
+
   private fillText(node: MemoNode): void {
     const textEl = node.textEl;
     if (!textEl) return;
     const known = this.knownText(node.entry);
-    if (known !== undefined) { textEl.textContent = known; return; }
+    if (known !== undefined) { this.showText(node, known); return; }
     if (!textEl.textContent) textEl.textContent = "…";
     void this.loadText(node.entry).then((text) => {
       if (text === undefined || node.textEl !== textEl || node.editing) return;
-      textEl.textContent = text;
+      this.showText(node, text);
       // With an observer the bubble's new height arrives by itself; without one, redraw from the new estimate.
       if (this.observer) return;
-      this.layoutTail(node);
-      // Auto-placed bubbles were spaced by an estimate; place them again now that the real height is known.
-      if (node.auto) this.schedulePlace();
+      this.afterContentChanged(node);
     });
+  }
+
+  private afterContentChanged(node: MemoNode): void {
+    this.layoutTail(node);
+    // Auto-placed bubbles were spaced by an estimate; place them again now that the real height is known.
+    if (node.auto) this.schedulePlace();
+  }
+
+  /** Draws `text` in the node's text element: plain when it has no Markdown syntax, rendered otherwise. Draws nothing twice. */
+  private showText(node: MemoNode, text: string): void {
+    const textEl = node.textEl;
+    if (!textEl || node.shown === text) return;
+    node.shown = text;
+    this.unloadComponent(node);
+    const render = this.ctx.renderMarkdown;
+    const markdown = !!render && needsMarkdown(text);
+    textEl.classList.toggle("is-md", markdown);
+    textEl.classList.toggle("has-media", markdown && hasEmbed(text));
+    if (!markdown || !render) { textEl.textContent = text; return; }
+    const component = new Component();
+    component.load();
+    node.component = component;
+    textEl.textContent = "";
+    void render(text, textEl, this.sourcePathOf(node), component).then(() => {
+      if (node.component !== component || node.textEl !== textEl) return;
+      if (!this.observer) this.afterContentChanged(node);
+    }, () => {
+      if (node.component !== component || node.textEl !== textEl) return;
+      textEl.classList.remove("is-md", "has-media");
+      textEl.textContent = text;
+    });
+  }
+
+  private onMediaLoaded(node: MemoNode): void {
+    if (this.disposed || this.observer || !node.box) return;
+    this.afterContentChanged(node);
+  }
+
+  // ------------------------------------------------------ rendered content
+
+  private onTextClick(evt: MouseEvent, node: MemoNode): void {
+    const target = evt.target as HTMLElement | null;
+    if (!target?.closest || node.editing) return;
+    const textEl = node.textEl;
+    const link = target.closest("a") as HTMLElement | null;
+    if (link) {
+      const href = link.getAttribute("data-href") ?? link.getAttribute("href") ?? "";
+      if (link.classList.contains("internal-link") && href) {
+        evt.preventDefault();
+        this.ctx.openLink?.(href, this.sourcePathOf(node), evt);
+      } else if (link.classList.contains("tag") || href.startsWith("#")) evt.preventDefault();
+      return;
+    }
+    if (!textEl || !target.classList?.contains("task-list-item-checkbox")) return;
+    const meta = node.entry.meta, text = this.knownText(node.entry);
+    const boxes = Array.from(textEl.querySelectorAll?.("input.task-list-item-checkbox") ?? []);
+    const next = meta && text !== undefined && !node.entry.proposal ? toggleTaskMarker(text, boxes.indexOf(target)) : null;
+    if (next === null || !meta) { evt.preventDefault(); return; }
+    void this.ctx.saveText(meta, next).catch(() => { node.shown = undefined; this.fillText(node); });
+  }
+
+  // ------------------------------------------------------- image resizing
+
+  private hideGrip(node: MemoNode): void {
+    node.gripImage = undefined;
+    if (node.grip) node.grip.style.display = "none";
+  }
+
+  /** Shows the image grip on the hovered image of a rendered memo. */
+  private onBoxHover(evt: MouseEvent, node: MemoNode): void {
+    const target = evt.target as HTMLElement | null;
+    const { box, grip, textEl } = node;
+    if (!target || !box || !grip || node.editing || box.classList.contains("is-img-resizing")) return;
+    if (target === grip) return;
+    if (target.tagName !== "IMG" || !textEl?.classList.contains("is-md") || !textEl.contains?.(target)) { this.hideGrip(node); return; }
+    const img = target.getBoundingClientRect(), frame = box.getBoundingClientRect();
+    node.gripImage = target;
+    grip.style.left = `${Math.round(img.right - frame.left - 16)}px`;
+    grip.style.top = `${Math.round(img.bottom - frame.top - 16)}px`;
+    grip.style.display = "block";
+  }
+
+  /** Drags the corner grip: the image scales live (aspect kept); on release the embed in the memo text gets `|width`. */
+  private startImageResize(evt: PointerEvent, node: MemoNode): void {
+    const image = node.gripImage as HTMLImageElement | undefined, { box, textEl, grip } = node;
+    const meta = node.entry.meta, source = this.knownText(node.entry);
+    if (evt.button !== 0 || !image || !box || !textEl || !grip) return;
+    evt.preventDefault(); evt.stopPropagation();
+    const images = Array.from(textEl.querySelectorAll?.("img") ?? []);
+    const index = images.indexOf(image);
+    const startX = evt.clientX, startWidth = image.getBoundingClientRect().width || image.width || 100, startNodeW = node.w;
+    // Horizontal space the bubble spends besides the image itself (borders, padding, list indent): the image must stay within the bubble.
+    const imageLeft = image.getBoundingClientRect().left, textLeft = textEl.getBoundingClientRect().left;
+    const chrome = Math.max(20, Math.round(imageLeft - textLeft + (parseFloat(getComputedStyle(textEl).paddingRight) || 9) + 2));
+    const maxWidth = MEMO_MAX_WIDTH - chrome;
+    let width = startWidth;
+    box.classList.add("is-img-resizing");
+    image.style.maxWidth = "none";
+    // Document-level listeners: the grip is hidden/re-laid out while dragging, so pointer capture on it is not reliable.
+    const doc = grip.ownerDocument;
+    const move = (e: PointerEvent): void => {
+      width = Math.min(maxWidth, Math.max(32, Math.round(startWidth + e.clientX - startX)));
+      image.style.width = `${width}px`; image.style.height = "auto";
+      // The bubble grows to hold the image, never shrinks while dragging.
+      const grown = Math.min(MEMO_MAX_WIDTH, Math.max(startNodeW, width + chrome));
+      if (grown !== node.w) { node.w = grown; this.position(node); }
+      this.layoutTail(node);
+    };
+    const up = (): void => {
+      doc.removeEventListener("pointermove", move, true); doc.removeEventListener("pointerup", up, true); doc.removeEventListener("pointercancel", up, true);
+      box.classList.remove("is-img-resizing");
+      this.hideGrip(node);
+      const revert = (): void => { image.style.width = ""; image.style.height = ""; image.style.maxWidth = ""; };
+      const next = meta && source !== undefined && index >= 0 && images.length === findImageEmbeds(source).length ? setImageWidth(source, index, width) : null;
+      if (!meta || next === null) {
+        revert();
+        if (node.w !== startNodeW) { node.w = startNodeW; this.position(node); this.layoutTail(node); }
+        new Notice("画像の位置をメモの本文と対応づけられませんでした。メモを直接編集してください。");
+        return;
+      }
+      if (node.w !== startNodeW) this.commitLayout(node, "メモのサイズ変更");
+      if (next === source) { revert(); return; }
+      void this.ctx.saveText(meta, next).catch(() => { revert(); });
+    };
+    doc.addEventListener("pointermove", move, true); doc.addEventListener("pointerup", up, true); doc.addEventListener("pointercancel", up, true);
   }
 
   private async loadText(entry: MemoEntry): Promise<string | undefined> {
@@ -572,6 +747,16 @@ export class MemoLayer {
     window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
   }
 
+  /** Stores the bubble's current offsets and width and records the change for undo. */
+  private commitLayout(node: MemoNode, label: string): void {
+    node.auto = false;
+    const settings = this.ctx.settings();
+    const before = settings.ganttMemoLayout[node.id] ?? null, after = this.layoutFor(node, true);
+    settings.ganttMemoLayout = { ...settings.ganttMemoLayout, [node.id]: after };
+    this.ctx.saveLayout();
+    this.ctx.recordLayout(label, node.id, before, after);
+  }
+
   private startResize(evt: PointerEvent, node: MemoNode): void {
     if (evt.button !== 0 || !node.box) return;
     evt.preventDefault(); evt.stopPropagation();
@@ -584,12 +769,7 @@ export class MemoLayer {
     const up = (): void => {
       window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
       if (node.w === ow && !node.auto) return;
-      node.auto = false;
-      const settings = this.ctx.settings();
-      const before = settings.ganttMemoLayout[node.id] ?? null, after = this.layoutFor(node, true);
-      settings.ganttMemoLayout = { ...settings.ganttMemoLayout, [node.id]: after };
-      this.ctx.saveLayout();
-      this.ctx.recordLayout("メモのサイズ変更", node.id, before, after);
+      this.commitLayout(node, "メモのサイズ変更");
     };
     window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
   }
@@ -658,15 +838,17 @@ export class MemoLayer {
     }
   }
 
-  /** Swaps the text for a text area. Enter confirms, Shift+Enter breaks the line, Esc cancels. */
+  /** Swaps the text for a text area. Enter confirms, Shift+Enter breaks the line, Esc cancels. Images can be pasted or dropped in. */
   private startEdit(node: MemoNode): void {
     const textEl = node.textEl;
     if (!textEl || node.editing || node.entry.proposal) return;
     const draft = !!node.draftCommit;
     const meta = node.entry.meta;
-    const original = draft ? "" : this.knownText(node.entry) ?? textEl.textContent ?? "";
+    const original = draft ? "" : this.knownText(node.entry) ?? node.shown ?? textEl.textContent ?? "";
     node.editing = true;
     node.group.classList.add("is-editing");
+    this.hideGrip(node);
+    this.unloadComponent(node);
     const area = el("textarea", "vg-memo-edit");
     area.value = original;
     area.rows = 2;
@@ -674,17 +856,18 @@ export class MemoLayer {
     area.addEventListener("input", grow);
     textEl.replaceWith(area);
     node.textEl = area;
+    node.shown = undefined;
     grow();
     area.focus();
     if (typeof area.setSelectionRange === "function") area.setSelectionRange(area.value.length, area.value.length);
     let done = false;
+    /** Images still being stored; confirming waits for them so their links are not lost. */
+    const pending = new Set<Promise<void>>();
     const leave = (): void => {
       node.editing = false;
       node.group.classList.remove("is-editing");
     };
-    const finish = (commit: boolean): void => {
-      if (done) return;
-      done = true;
+    const conclude = (commit: boolean): void => {
       const value = area.value.trim();
       leave();
       if (draft) {
@@ -694,15 +877,55 @@ export class MemoLayer {
         return;
       }
       // Rebuild the text element in place; a changed value is saved first.
-      const restore = el("div", "vg-memo-text");
-      restore.addEventListener("dblclick", () => this.startEdit(node));
+      const restore = this.makeTextEl(node);
       area.replaceWith(restore);
-      node.textEl = restore;
       if (!commit || !value || value === original || !meta) { this.fillText(node); this.layoutTail(node); return; }
-      restore.textContent = value;
+      this.showText(node, value);
       this.layoutTail(node);
-      void this.ctx.saveText(meta, value).catch(() => { this.fillText(node); });
+      void this.ctx.saveText(meta, value).catch(() => { node.shown = undefined; this.fillText(node); });
     };
+    const finish = (commit: boolean): void => {
+      if (done) return;
+      done = true;
+      if (commit && pending.size) void Promise.allSettled([...pending]).then(() => conclude(true));
+      else conclude(commit);
+    };
+    const insert = (link: string): void => {
+      const from = area.selectionStart ?? area.value.length, to = area.selectionEnd ?? from;
+      area.value = area.value.slice(0, from) + link + area.value.slice(to);
+      const caret = from + link.length;
+      if (typeof area.setSelectionRange === "function") area.setSelectionRange(caret, caret);
+      grow();
+    };
+    const attach = (files: File[], pasted: boolean): void => {
+      const save = this.ctx.saveImage;
+      if (!save || !files.length) return;
+      const sourcePath = meta?.path ?? `${memoRoot(this.ctx.settings())}/新規メモ.md`;
+      const task = (async () => {
+        for (const file of files) {
+          try { insert(asEmbedLink(await save(file, sourcePath, pasted))); } catch { /* the host already told the user */ }
+        }
+      })();
+      pending.add(task);
+      void task.then(() => { pending.delete(task); });
+    };
+    area.addEventListener("paste", (evt: ClipboardEvent) => {
+      const data = evt.clipboardData;
+      const files = imageFiles(data?.files);
+      // Text copied together with a picture (spreadsheet cells...) stays text.
+      if (!files.length || data?.getData("text/plain")) return;
+      evt.preventDefault();
+      attach(files, true);
+    });
+    area.addEventListener("dragover", (evt: DragEvent) => {
+      if (this.ctx.saveImage && Array.from(evt.dataTransfer?.types ?? []).includes("Files")) evt.preventDefault();
+    });
+    area.addEventListener("drop", (evt: DragEvent) => {
+      const files = imageFiles(evt.dataTransfer?.files);
+      if (!files.length) return;
+      evt.preventDefault();
+      attach(files, false);
+    });
     area.addEventListener("keydown", (e: KeyboardEvent) => {
       if (e.key === "Escape") { e.preventDefault(); finish(false); return; }
       // Enter confirms; Enter while the IME is composing only commits the conversion.

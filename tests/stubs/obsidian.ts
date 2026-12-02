@@ -347,9 +347,18 @@ export class Menu {
 }
 
 export class Component {
+  loaded = false;
+  load(): void { this.loaded = true; this.onload(); }
+  unload(): void { this.loaded = false; this.onunload(); }
   onload(): void {}
   onunload(): void {}
 }
+
+export const MarkdownRenderer = {
+  render: async (_app: unknown, md: string, el: HTMLElement, _path: string, _component: Component): Promise<void> => { el.textContent = md; },
+};
+
+export const Keymap = { isModEvent: (evt: { ctrlKey?: boolean; metaKey?: boolean } | null | undefined): boolean => !!(evt && (evt.ctrlKey || evt.metaKey)) };
 
 export class MarkdownRenderChild {
   containerEl: HTMLElement = document.createElement("div");

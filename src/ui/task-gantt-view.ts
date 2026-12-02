@@ -10,12 +10,13 @@ import type { PreviewPort } from "../contracts/ports";
 import { PreviewGanttLayer, type MemoProposal } from "./preview-gantt-layer";
 import { displayedHours, eventWorkloadKey, hoursChangeText, type CellChange, type DailyChange, type HlState, type PhantomBar } from "./preview-highlights";
 import { SubtaskAddConflictError } from "../app/task-operations";
-import { ItemView, Menu, Notice, moment, setIcon } from "obsidian";
+import { ItemView, Keymap, MarkdownRenderer, Menu, Notice, moment, setIcon } from "obsidian";
 import type { MenuItem, WorkspaceLeaf } from "obsidian";
 import { MemoLayer, type MemoDropTarget, type MemoEntry, type MemoPoint } from "./memo-layer";
 import type { MemoHost } from "../app/memo-controller";
 import { resolveMemoAnchor, type MemoAnchor } from "../app/memo-anchor";
 import type { MemoMeta } from "../core/memo";
+import { asEmbedLink, pastedImageName } from "../core/memo-markdown";
 
 import type { Logger } from "../core/logger";
 
@@ -2244,7 +2245,24 @@ export class TaskGanttView extends ItemView {
       saveLayout: () => memos.saveLayout(),
       recordLayout: (label, id, before, after) => memos.recordLayout(label, id, before, after),
       openMenu: (evt, entry) => this.openMemoMenu(evt, entry),
+      renderMarkdown: (text, el, sourcePath, component) => MarkdownRenderer.render(this.app, text, el, sourcePath, component),
+      openLink: (href, sourcePath, evt) => { void this.app.workspace.openLinkText(href, sourcePath, Keymap.isModEvent(evt)); },
+      saveImage: (file, sourcePath, pasted) => this.saveMemoImage(file, sourcePath, pasted),
     });
+  }
+
+  /** Stores a pasted or dropped image the way Obsidian does (attachment folder and link style from the user's settings) and returns its embed. */
+  private async saveMemoImage(file: File, sourcePath: string, pasted: boolean): Promise<string> {
+    try {
+      const name = pasted || !file.name ? pastedImageName(file.type, new Date()) : file.name;
+      const path = await this.app.fileManager.getAvailablePathForAttachment(name, sourcePath);
+      const created = await this.app.vault.createBinary(path, await file.arrayBuffer());
+      return asEmbedLink(this.app.fileManager.generateMarkdownLink(created, sourcePath));
+    } catch (err) {
+      this.host.logger.error("TaskGanttView", "failed to save memo image", err);
+      new Notice("画像を保存できませんでした。詳細は console を確認してください。");
+      throw err;
+    }
   }
 
   /** The scroll content's size without the memo layer: the date axis is known, the bottom is the last row's edge. */

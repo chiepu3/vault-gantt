@@ -576,4 +576,124 @@ describe("MemoLayer", () => {
       expect(byClass(r.layer.element as unknown as FakeEl, "vg-memo-edit")).toHaveLength(1);
     });
   });
+
+  describe("markdown", () => {
+    const MD = "**太字**\n- [ ] 作業";
+    function mdRig(text = MD) {
+      const r = rig([entry("m-aaaaaa")]);
+      r.fns.readText.mockImplementation(async () => text);
+      const components: any[] = [];
+      const renderMarkdown = vi.fn(async (t: string, el: any, _path: string, component: any) => { components.push(component); el.textContent = `<${t}>`; });
+      const openLink = vi.fn();
+      const saveImage = vi.fn(async () => "[[Pasted image 1.png]]");
+      Object.assign(r.ctx, { renderMarkdown, openLink, saveImage });
+      return { r, components, renderMarkdown, openLink, saveImage };
+    }
+    const textEl = (r: Rig): FakeEl => first(byClass(r.layer.element as unknown as FakeEl, "vg-memo-text"));
+
+    it("plain text never calls the renderer", async () => {
+      const { r, renderMarkdown } = mdRig("ただのメモ\n二行目");
+      r.layer.place();
+      await flush();
+      expect(renderMarkdown).not.toHaveBeenCalled();
+      expect(textEl(r).textContent).toBe("ただのメモ\n二行目");
+      expect(textEl(r).classList.contains("is-md")).toBe(false);
+    });
+
+    it("Markdown text is rendered once with the note path, and not again while the text is unchanged", async () => {
+      const { r, renderMarkdown } = mdRig();
+      r.layer.place();
+      await flush();
+      expect(renderMarkdown).toHaveBeenCalledTimes(1);
+      expect(renderMarkdown).toHaveBeenCalledWith(MD, textEl(r), r.entries[0]?.meta?.path, expect.anything());
+      expect(textEl(r).classList.contains("is-md")).toBe(true);
+      r.layer.place(); r.layer.place();
+      await flush();
+      expect(renderMarkdown).toHaveBeenCalledTimes(1);
+    });
+
+    it("the node's component is unloaded when the bubble is dropped or the text is re-rendered", async () => {
+      const { r, components } = mdRig();
+      r.layer.place();
+      await flush();
+      const unload = vi.spyOn(components[0], "unload");
+      expect(components[0].loaded).toBe(true);
+      r.layer.rememberText(r.entries[0]?.meta as MemoMeta, "*別*");
+      r.layer.place();
+      await flush();
+      expect(unload).toHaveBeenCalledTimes(1);
+      expect(components).toHaveLength(2);
+      const unloadSecond = vi.spyOn(components[1], "unload");
+      r.points.set("m-aaaaaa", { x: 9000, y: 200 });
+      r.layer.place();
+      expect(r.layer.nodeCount).toBe(0);
+      expect(unloadSecond).toHaveBeenCalledTimes(1);
+    });
+
+    it("the component is unloaded when the layer is disposed", async () => {
+      const { r, components } = mdRig();
+      r.layer.place();
+      await flush();
+      const unload = vi.spyOn(components[0], "unload");
+      r.layer.dispose();
+      expect(unload).toHaveBeenCalledTimes(1);
+    });
+
+    it("an internal link opens through the context and does not start editing", async () => {
+      const { r, openLink } = mdRig();
+      r.layer.place();
+      await flush();
+      const link: any = makeFakeEl("a");
+      link.classList.add("internal-link");
+      link.setAttribute("data-href", "ノート");
+      link.closest = () => link;
+      const evt = dispatch(textEl(r), "click", { target: link });
+      expect(evt["__defaultPrevented"]).toBe(true);
+      expect(openLink).toHaveBeenCalledWith("ノート", r.entries[0]?.meta?.path, expect.anything());
+      dispatch(textEl(r), "dblclick", { target: link });
+      expect(byClass(r.layer.element as unknown as FakeEl, "vg-memo-edit")).toHaveLength(0);
+    });
+
+    it("clicking a task checkbox saves the text with that task toggled", async () => {
+      const { r } = mdRig("- [ ] a\n- [ ] b");
+      r.layer.place();
+      await flush();
+      const boxes: any[] = [makeFakeEl("input"), makeFakeEl("input")];
+      for (const b of boxes) { b.classList.add("task-list-item-checkbox"); b.closest = () => null; }
+      (textEl(r) as any).querySelectorAll = () => boxes;
+      dispatch(textEl(r), "click", { target: boxes[1] });
+      expect(r.fns.saveText).toHaveBeenCalledWith(r.entries[0]?.meta, "- [ ] a\n- [x] b");
+    });
+
+    it("a pasted image is stored and its link inserted; Enter waits for it", async () => {
+      const { r, saveImage } = mdRig("ただのメモ");
+      r.layer.place();
+      await flush();
+      dispatch(textEl(r), "dblclick");
+      const area = first(byClass(r.layer.element as unknown as FakeEl, "vg-memo-edit"));
+      let release: () => void = () => undefined;
+      saveImage.mockImplementationOnce(() => new Promise<string>((resolve) => { release = () => resolve("[[Pasted image 1.png]]"); }));
+      const file = { type: "image/png", name: "image.png" };
+      const paste = dispatch(area, "paste", { clipboardData: { files: [file], getData: () => "" } });
+      expect(paste["__defaultPrevented"]).toBe(true);
+      expect(saveImage).toHaveBeenCalledWith(file, r.entries[0]?.meta?.path, true);
+      dispatch(area, "keydown", key("Enter"));
+      await flush();
+      expect(r.fns.saveText).not.toHaveBeenCalled();
+      release();
+      await flush();
+      expect(r.fns.saveText).toHaveBeenCalledWith(r.entries[0]?.meta, "ただのメモ![[Pasted image 1.png]]");
+    });
+
+    it("pasting text leaves the paste alone", async () => {
+      const { r, saveImage } = mdRig("ただのメモ");
+      r.layer.place();
+      await flush();
+      dispatch(textEl(r), "dblclick");
+      const area = first(byClass(r.layer.element as unknown as FakeEl, "vg-memo-edit"));
+      const paste = dispatch(area, "paste", { clipboardData: { files: [], getData: () => "text" } });
+      expect(paste["__defaultPrevented"]).toBeUndefined();
+      expect(saveImage).not.toHaveBeenCalled();
+    });
+  });
 });
