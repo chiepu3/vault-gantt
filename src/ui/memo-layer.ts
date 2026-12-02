@@ -603,22 +603,25 @@ export class MemoLayer {
     const images = Array.from(textEl.querySelectorAll?.("img") ?? []);
     const index = images.indexOf(image);
     const startX = evt.clientX, startWidth = image.getBoundingClientRect().width || image.width || 100, startNodeW = node.w;
-    const maxWidth = MEMO_MAX_WIDTH - 20;
+    // Horizontal space the bubble spends besides the image itself (borders, padding, list indent): the image must stay within the bubble.
+    const imageLeft = image.getBoundingClientRect().left, textLeft = textEl.getBoundingClientRect().left;
+    const chrome = Math.max(20, Math.round(imageLeft - textLeft + (parseFloat(getComputedStyle(textEl).paddingRight) || 9) + 2));
+    const maxWidth = MEMO_MAX_WIDTH - chrome;
     let width = startWidth;
     box.classList.add("is-img-resizing");
     image.style.maxWidth = "none";
-    try { grip.setPointerCapture?.(evt.pointerId); } catch { /* the pointer may already be gone */ }
+    // Document-level listeners: the grip is hidden/re-laid out while dragging, so pointer capture on it is not reliable.
+    const doc = grip.ownerDocument;
     const move = (e: PointerEvent): void => {
       width = Math.min(maxWidth, Math.max(32, Math.round(startWidth + e.clientX - startX)));
       image.style.width = `${width}px`; image.style.height = "auto";
       // The bubble grows to hold the image, never shrinks while dragging.
-      const grown = Math.min(MEMO_MAX_WIDTH, Math.max(startNodeW, width + 20));
+      const grown = Math.min(MEMO_MAX_WIDTH, Math.max(startNodeW, width + chrome));
       if (grown !== node.w) { node.w = grown; this.position(node); }
       this.layoutTail(node);
     };
     const up = (): void => {
-      grip.removeEventListener("pointermove", move); grip.removeEventListener("pointerup", up); grip.removeEventListener("pointercancel", up);
-      try { grip.releasePointerCapture?.(evt.pointerId); } catch { /* released with the pointer */ }
+      doc.removeEventListener("pointermove", move, true); doc.removeEventListener("pointerup", up, true); doc.removeEventListener("pointercancel", up, true);
       box.classList.remove("is-img-resizing");
       this.hideGrip(node);
       const revert = (): void => { image.style.width = ""; image.style.height = ""; image.style.maxWidth = ""; };
@@ -633,7 +636,7 @@ export class MemoLayer {
       if (next === source) { revert(); return; }
       void this.ctx.saveText(meta, next).catch(() => { revert(); });
     };
-    grip.addEventListener("pointermove", move); grip.addEventListener("pointerup", up); grip.addEventListener("pointercancel", up);
+    doc.addEventListener("pointermove", move, true); doc.addEventListener("pointerup", up, true); doc.addEventListener("pointercancel", up, true);
   }
 
   private async loadText(entry: MemoEntry): Promise<string | undefined> {
