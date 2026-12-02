@@ -2,6 +2,12 @@
 
 バージョンは自動で更新されます（[CONTRIBUTING.md](CONTRIBUTING.md) 参照）。
 
+## v0.18.0 (2026-12-02)
+
+### 新機能
+
+- メモでMarkdown表示・画像の貼り付けとサイズ変更 ([#89](https://github.com/chiepu3/vault-gantt/pull/89))
+
 ## v0.17.0 (2026-11-06)
 
 ### 新機能
