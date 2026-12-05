@@ -1,0 +1,20 @@
+{
+  "branch": "main",
+  "sha": "dff381ba667bc1f526a359dd62b76266847d79bd",
+  "version": "0.18.0",
+  "builtAt": "2026-12-05T03:24:03.433Z",
+  "files": {
+    "main.js": {
+      "size": 1894427,
+      "sha256": "7ff1dcd12b8b00ef0776f2bda503dcd4da7ffb4b0a649259fb04b8b15dd944dc"
+    },
+    "manifest.json": {
+      "size": 278,
+      "sha256": "99b397d24a942f186c68de08192dd917ee938b79222211028ec6db847690ea67"
+    },
+    "styles.css": {
+      "size": 110086,
+      "sha256": "3f82b92472e96c3f4dfdf9665630f8d5af263af834f242e513fb348ce1489b35"
+    }
+  }
+}
