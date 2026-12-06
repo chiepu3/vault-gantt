@@ -32,6 +32,7 @@ import * as milestones from "./scenarios/milestones.mjs";
 import * as memos from "./scenarios/memos.mjs";
 import * as memoMarkdown from "./scenarios/memo-markdown.mjs";
 import * as subtaskDisable from "./scenarios/subtask-disable.mjs";
+import * as emptyGantt from "./scenarios/empty-gantt.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const TMP_ROOT = path.join(REPO_ROOT, "tools", "e2e", "tmp");
@@ -124,6 +125,11 @@ async function main() {
       name: "subtask-disable",
       prepare: async () => {},
       run: ({ cdp, vaultDir }) => subtaskDisable.run({ cdp, vaultDir }),
+    },
+    {
+      name: "empty-gantt",
+      prepare: async () => {},
+      run: ({ cdp, vaultDir }) => emptyGantt.run({ cdp, vaultDir }),
     },
   ];
   // `npm run test:e2e -- <name>...` runs only the named scenarios.
