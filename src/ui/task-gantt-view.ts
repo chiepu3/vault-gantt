@@ -2000,14 +2000,16 @@ export class TaskGanttView extends ItemView {
 
     if (parents.length === 0) {
       // no Gantt-enabled parents → empty
-      // message, drop the row cache, and skip the add-row entirely
-      // via the early return.
+      // message, drop the row cache, and keep the add-row so the
+      // first parent can be created.
       this._ganttRowCache = undefined;
       const empty = document.createElement("div");
       empty.classList.add("task-gantt-empty");
       empty.textContent =
         "ガント表示対象の親タスクがありません。親タスクの frontmatter / ダッシュボードで ganttEnabled を true にしてください。";
       this.wrapEl.appendChild(empty);
+      // The add row must stay available, otherwise the first parent can never be created.
+      this.renderParentAddRow();
       this.wrapEl.scrollLeft = this.takeInitialScrollLeft() ?? scrollLeft; this.wrapEl.scrollTop = scrollTop;
       this.updateFloatingMonth();
       return;

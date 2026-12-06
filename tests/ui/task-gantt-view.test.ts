@@ -1567,7 +1567,7 @@ describe("TaskGanttView", () => {
 
 
   describe("empty parent list", () => {
-    it("shows the empty message, resets cache, keeps header, no add-row", async () => {
+    it("shows the empty message, resets cache, keeps header, keeps the add-row", async () => {
       // ganttEnabled:false parent → getGanttParentRows === [].
       const { view, container } = await openView([makeParent()]);
       const empties = byClass(container, "task-gantt-empty");
@@ -1581,8 +1581,8 @@ describe("TaskGanttView", () => {
       expect(rowOf(wrap, "task-gantt-month-row")).toBeTruthy();
       expect(rowOf(wrap, "task-gantt-day-row")).toBeTruthy();
       expect(rowOf(wrap, "task-gantt-dow-row")).toBeTruthy();
-      // No add-row element is rendered.
-      expect(byClass(container, "task-gantt-parent-add-cell")).toHaveLength(0);
+      // The add-row stays so the first parent can be created.
+      expect(byClass(container, "task-gantt-parent-add-cell")).toHaveLength(1);
     });
 
     it("shows the empty message when there are no tasks at all", async () => {
@@ -4342,7 +4342,7 @@ describe("TaskGanttView", () => {
 
       expect(byClass(container, "task-gantt-empty")).toHaveLength(1);
       expect((view as any)._ganttRowCache).toBeUndefined();
-      expect(byClass(container, "task-gantt-parent-add-cell")).toHaveLength(0);
+      expect(byClass(container, "task-gantt-parent-add-cell")).toHaveLength(1);
     });
   });
 
