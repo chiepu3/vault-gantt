@@ -1,0 +1,20 @@
+{
+  "branch": "claude/project-thread-55uyce",
+  "sha": "2f8b4b4c3f3822fdaf9ab06adfb2d94b980411c3",
+  "version": "0.18.0",
+  "builtAt": "2026-12-12T11:20:49.206Z",
+  "files": {
+    "main.js": {
+      "size": 1894453,
+      "sha256": "8bbcd4df39f195024bd1381f74774b61e4f3f926742a64461572f41e9882b304"
+    },
+    "manifest.json": {
+      "size": 278,
+      "sha256": "99b397d24a942f186c68de08192dd917ee938b79222211028ec6db847690ea67"
+    },
+    "styles.css": {
+      "size": 110086,
+      "sha256": "3f82b92472e96c3f4dfdf9665630f8d5af263af834f242e513fb348ce1489b35"
+    }
+  }
+}
